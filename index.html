@@ -51,6 +51,23 @@
   .say{background:none;color:var(--brand);padding:0 4px;font-size:16px}
   .err{color:var(--bad)}
   .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:8px;display:none}
+  .rv{position:fixed;inset:0;background:rgba(20,28,40,.6);display:none;align-items:center;justify-content:center;padding:16px;z-index:10}
+  .rv.on{display:flex}
+  .rvbox{background:var(--bg);border-radius:16px;width:100%;max-width:560px;max-height:94vh;overflow:auto;padding:16px;display:grid;gap:12px}
+  .rvtop{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .rvtop .sp{flex:1}
+  .fc{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--gram);border-radius:14px;min-height:240px;padding:20px;cursor:pointer;display:flex;flex-direction:column;justify-content:center;gap:8px;text-align:center;user-select:none}
+  .fc.pron{border-left-color:var(--pron)} .fc.new{border-left-color:var(--new)}
+  .fc .hint{font-size:13px;color:var(--mute)}
+  .fc .big{font-size:28px}
+  .fc .left{text-align:left}
+  .rvbtn{display:flex;gap:10px}
+  .rvbtn button{flex:1;padding:12px}
+  .rvbtn .again{background:#fff;color:var(--bad);border:1px solid var(--line)}
+  .rvbtn .got{background:var(--good)}
+  .opt{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px}
+  .opt input{width:auto}
+  button.alt{background:#fff;color:var(--ink);border:1px solid var(--line)}
   @media(max-width:720px){.app{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line)}.add .row{flex-direction:column}.add .row>*:first-child{max-width:none}}
 </style>
 </head>
@@ -64,6 +81,7 @@
   </aside>
   <main id="main"><div class="empty">Add a student on the left to start. ← </div></main>
 </div>
+<div class="rv" id="rv"><div class="rvbox" id="rvbox"></div></div>
 <div class="toast" id="toast"></div>
 
 <script type="module">
@@ -140,7 +158,7 @@ function renderMain() {
   const s = students.find(x => x.id === current);
   if (!s) { $("#main").innerHTML = '<div class="empty">Add or select a student on the left.</div>'; return; }
   $("#main").innerHTML = `
-    <div class="bar"><h2>${esc(s.name)}</h2><span class="progress" id="prog"></span></div>
+    <div class="bar"><h2>${esc(s.name)}</h2><span class="progress" id="prog"></span><button id="rvOpen" class="alt" type="button">📇 Review</button></div>
     <form class="add" id="iForm">
       <div class="row">
         <select id="iType">
@@ -155,6 +173,7 @@ function renderMain() {
     <div class="filters" id="filters"></div>
     <div id="list" style="margin-top:12px"></div>`;
   $("#iForm").onsubmit = addItem;
+  $("#rvOpen").onclick = () => openReview();
   $("#filters").onclick = e => { const c = e.target.closest("[data-f]"); if (c) { filter = c.dataset.f; renderList(); } };
   renderList();
 }
@@ -282,6 +301,85 @@ async function editCorrection(id) {
   await updateDoc(doc(db, "students", current, "items", id), { "data.corrected": c, "data.corrected_zh": await zh(c) });
 }
 window.editCorrection = editCorrection;
+
+// ---------- review / flashcards ----------
+let rv = { deck: [], i: 0, flip: false, type: "all", todo: true, mark: false, total: 0, got: 0 };
+const rvEl = () => $("#rv");
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function buildDeck() {
+  rv.deck = shuffle(items.filter(i => i.status === "ready" && (rv.type === "all" || i.type === rv.type) && (!rv.todo || !i.done)));
+  rv.i = 0; rv.flip = false; rv.total = rv.deck.length; rv.got = 0;
+}
+function openReview() { rv.type = "all"; rv.todo = true; rv.mark = false; buildDeck(); rvEl().classList.add("on"); renderReview(); }
+function closeReview() { rvEl().classList.remove("on"); speechSynthesis.cancel(); }
+function front(c) {
+  if (c.type === "gram") return `<div class="hint">Fix this sentence</div><div class="big wrong" style="font-size:22px">${esc(c.text)}</div>`;
+  return `<div class="hint">${c.type === "pron" ? "Say it out loud" : "What does it mean?"}</div>
+    <div class="big">${esc(c.text)} <button class="say" data-say="${esc(c.text)}" title="Listen">🔊</button></div>`;
+}
+function back(c) {
+  const d = c.data || {};
+  if (c.type === "gram") return `<div class="wrong">${esc(c.text)}</div><div class="right big" style="font-size:22px">✓ ${esc(d.corrected)}</div>
+    <div>${esc(d.explanation)}</div><div class="zh">${esc(d.corrected_zh)}</div><div class="ex">${esc(d.explanation_zh)}</div>`;
+  return `<div class="big">${esc(c.text)}<span class="ipa">${esc(d.ipa || "")}</span>
+      <button class="say" data-say="${esc(c.text)}" title="Listen">🔊</button></div>
+    <div class="zh">${esc(d.zh)}</div>
+    ${(d.meanings || []).map(m => `<div class="mean left"><span class="pos">${esc(m.pos)}</span> ${esc(m.zh)} — ${esc(m.definition)}
+      <div class="ex">“${esc(m.example)}” ${esc(m.example_zh)}</div></div>`).join("")}`;
+}
+function renderReview() {
+  const chips = [["all","All"],["pron","Mispronounced"],["new","New words"],["gram","Grammar"]]
+    .map(([k, l]) => `<button type="button" class="chip ${rv.type === k ? "on" : ""}" data-rt="${k}">${l}</button>`).join("");
+  const top = `<div class="rvtop"><div class="filters">${chips}</div><span class="sp"></span><button class="ghost" data-rclose title="Close">✕</button></div>
+    <div class="rvtop"><label class="opt"><input type="checkbox" data-rtodo ${rv.todo ? "checked" : ""}> Not done only</label>
+    <label class="opt"><input type="checkbox" data-rmark ${rv.mark ? "checked" : ""}> Check ✓ items I got right</label></div>`;
+  let mid;
+  if (!rv.deck.length) {
+    mid = `<div class="fc"><div class="big">${rv.total ? "🎉 Done!" : "No cards"}</div>
+      <div class="hint">${rv.total ? `You got ${rv.got} of ${rv.total}.` : "Nothing to review with these filters."}</div>
+      ${rv.total ? '<div><button type="button" data-rrestart>Review again</button></div>' : ""}</div>`;
+  } else {
+    const c = rv.deck[rv.i % rv.deck.length];
+    mid = `<div class="progress">${rv.got}/${rv.total} got it · ${rv.deck.length} left</div>
+      <div class="fc ${c.type}" data-rflip>${rv.flip ? back(c) : front(c) + '<div class="hint">tap card to flip (Space)</div>'}</div>
+      <div class="rvbtn"><button class="again" data-ragain>↺ Again (←)</button><button class="got" data-rgot>✓ Got it (→)</button></div>`;
+  }
+  $("#rvbox").innerHTML = top + mid;
+}
+async function rvAnswer(got) {
+  if (!rv.deck.length) return;
+  const idx = rv.i % rv.deck.length, c = rv.deck[idx];
+  rv.flip = false;
+  if (got) {
+    rv.deck.splice(idx, 1); rv.got++;
+    if (rv.mark && !c.done) updateDoc(doc(db, "students", current, "items", c.id), { done: true });
+  } else rv.i = idx + 1;
+  if (rv.deck.length) rv.i = rv.i % rv.deck.length;
+  renderReview();
+}
+$("#rv").addEventListener("click", e => {
+  const t = e.target;
+  if (t.dataset.say) { e.stopPropagation(); const u = new SpeechSynthesisUtterance(t.dataset.say); u.lang = "en-US"; u.rate = .85; speechSynthesis.cancel(); speechSynthesis.speak(u); return; }
+  if (t === rvEl() || t.closest("[data-rclose]")) return closeReview();
+  if (t.dataset.rt) { rv.type = t.dataset.rt; buildDeck(); return renderReview(); }
+  if (t.closest("[data-rrestart]")) { buildDeck(); return renderReview(); }
+  if (t.closest("[data-ragain]")) return rvAnswer(false);
+  if (t.closest("[data-rgot]")) return rvAnswer(true);
+  if (t.closest("[data-rflip]")) { rv.flip = !rv.flip; renderReview(); }
+});
+$("#rv").addEventListener("change", e => {
+  if (e.target.dataset.rtodo !== undefined) { rv.todo = e.target.checked; buildDeck(); renderReview(); }
+  if (e.target.dataset.rmark !== undefined) rv.mark = e.target.checked;
+});
+document.addEventListener("keydown", e => {
+  if (!rvEl().classList.contains("on")) return;
+  if (e.key === "Escape") closeReview();
+  else if (e.key === " ") { e.preventDefault(); rv.flip = !rv.flip; renderReview(); }
+  else if (e.key === "ArrowRight") rvAnswer(true);
+  else if (e.key === "ArrowLeft") rvAnswer(false);
+});
+
+
 </script>
 </body>
 </html>
