@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESL Student Tracker</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--mute:#6b7685;--line:#e3e7ed;--brand:#2f6fed;
+        --bad:#c93a3a;--good:#1f8a4c;--pron:#e8590c;--new:#7048e8;--gram:#0b7285}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans SC",sans-serif;background:var(--bg);color:var(--ink)}
+  .app{display:grid;grid-template-columns:260px 1fr;min-height:100vh}
+  aside{background:#fff;border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:12px}
+  aside h1{font-size:17px;margin:0}
+  .row{display:flex;gap:8px}
+  input,select,textarea,button{font:inherit}
+  input,select,textarea{border:1px solid var(--line);border-radius:8px;padding:9px 10px;background:#fff;color:var(--ink);width:100%}
+  button{border:0;border-radius:8px;padding:9px 14px;background:var(--brand);color:#fff;cursor:pointer;white-space:nowrap}
+  button.ghost{background:transparent;color:var(--mute);padding:4px 8px}
+  button.ghost:hover{color:var(--bad)}
+  button:disabled{opacity:.5;cursor:wait}
+  #students{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;overflow:auto}
+  #students li{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:8px;cursor:pointer}
+  #students li:hover{background:var(--bg)}
+  #students li.active{background:#e8f0ff;font-weight:600}
+  #students .cnt{font-size:12px;color:var(--mute);margin-right:4px}
+  main{padding:20px;max-width:900px;width:100%}
+  .empty{color:var(--mute);padding:40px 0;text-align:center}
+  .add{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px;margin-bottom:16px}
+  .add .row>*:first-child{max-width:190px}
+  .bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 12px}
+  .bar h2{margin:0;font-size:20px;flex:1}
+  .progress{font-size:13px;color:var(--mute)}
+  .filters{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{background:#fff;color:var(--ink);border:1px solid var(--line);padding:5px 12px;border-radius:99px;font-size:13px}
+  .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .item{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--gram);border-radius:12px;padding:12px 14px;margin-bottom:10px;display:grid;grid-template-columns:auto 1fr auto;gap:12px}
+  .item.pron{border-left-color:var(--pron)} .item.new{border-left-color:var(--new)}
+  .item.done{opacity:.5;border-left-color:var(--line)}
+  .item input[type=checkbox]{width:22px;height:22px;margin-top:3px;accent-color:var(--good);cursor:pointer}
+  .badge{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--gram)}
+  .pron .badge{color:var(--pron)} .new .badge{color:var(--new)}
+  .big{font-size:20px;font-weight:700}
+  .ipa{color:var(--mute);margin-left:8px;font-weight:400;font-size:15px}
+  .wrong{color:var(--bad);text-decoration:line-through}
+  .right{color:var(--good);font-weight:600}
+  .zh{font-size:16px}
+  .mean{margin:8px 0 0;padding:8px 10px;background:var(--bg);border-radius:8px}
+  .mean .pos{font-size:12px;color:var(--mute);font-style:italic}
+  .ex{color:var(--mute)}
+  .say{background:none;color:var(--brand);padding:0 4px;font-size:16px}
+  .err{color:var(--bad)}
+  .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:8px;display:none}
+  @media(max-width:720px){.app{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line)}.add .row{flex-direction:column}.add .row>*:first-child{max-width:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>👩‍🏫 My Students</h1>
+    <form id="sForm" class="row"><input id="sName" placeholder="Student name" autocomplete="off" required><button>Add</button></form>
+    <ul id="students"></ul>
+    <div class="progress" id="sync">Connecting…</div>
+  </aside>
+  <main id="main"><div class="empty">Add a student on the left to start. ← </div></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { firebaseConfig } from "./firebase-config.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { initializeFirestore, persistentLocalCache, collection, doc, addDoc, setDoc, updateDoc,
+         deleteDoc, onSnapshot, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const app = initializeApp(firebaseConfig);
+const db = initializeFirestore(app, { localCache: persistentLocalCache() });
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const toast = (m) => { const t = $("#toast"); t.textContent = m; t.style.display = "block"; setTimeout(() => t.style.display = "none", 3000); };
+
+let students = [], counts = {}, current = null, items = [], unsubItems = null, filter = "all";
+const lastKey = "esl:last";
+
+// ---------- students (realtime) ----------
+onSnapshot(collection(db, "students"), snap => {
+  students = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  $("#sync").textContent = snap.metadata.fromCache && snap.metadata.hasPendingWrites ? "Saving…" : "✓ Saved & synced";
+  if (!current) { const last = localStorage.getItem(lastKey); if (last && students.some(s => s.id === last)) selectStudent(last); }
+  if (current && !students.some(s => s.id === current)) { current = null; renderMain(); }
+  renderStudents();
+}, err => { $("#sync").textContent = "⚠ " + err.message; });
+
+$("#sForm").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("#sName").value.trim(); if (!name) return;
+  const ref = await addDoc(collection(db, "students"), { name, createdAt: Date.now() });
+  $("#sName").value = ""; selectStudent(ref.id);
+};
+
+function renderStudents() {
+  $("#students").innerHTML = students.map(s => `
+    <li data-id="${s.id}" class="${s.id === current ? "active" : ""}">
+      <span>${esc(s.name)}</span>
+      <span><span class="cnt">${counts[s.id] ?? ""}</span><button class="ghost" data-del="${s.id}" title="Delete student">✕</button></span>
+    </li>`).join("") || '<li style="cursor:default;color:var(--mute)">No students yet</li>';
+}
+$("#students").onclick = async e => {
+  const del = e.target.closest("[data-del]");
+  if (del) {
+    e.stopPropagation();
+    const s = students.find(x => x.id === del.dataset.del);
+    if (!confirm(`Delete "${s.name}" and ALL their items?`)) return;
+    const snap = await getDocs(collection(db, "students", s.id, "items"));
+    const b = writeBatch(db); snap.forEach(d => b.delete(d.ref)); b.delete(doc(db, "students", s.id)); await b.commit();
+    if (current === s.id) { current = null; if (unsubItems) unsubItems(); items = []; renderMain(); }
+    return;
+  }
+  const li = e.target.closest("li[data-id]"); if (li) selectStudent(li.dataset.id);
+};
+
+// ---------- items (realtime) ----------
+function selectStudent(id) {
+  current = id; localStorage.setItem(lastKey, id); filter = "all";
+  if (unsubItems) unsubItems();
+  items = [];
+  unsubItems = onSnapshot(collection(db, "students", id, "items"), snap => {
+    items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    counts[id] = items.filter(i => !i.done).length;
+    renderStudents(); renderList();
+  });
+  renderStudents(); renderMain();
+}
+
+const typeRank = { pron: 0, new: 1, gram: 2 };
+const typeLabel = { pron: "Mispronounced", new: "New word", gram: "Grammar" };
+const sortItems = (a, b) => (a.done - b.done) || (typeRank[a.type] - typeRank[b.type]) || (b.createdAt - a.createdAt);
+
+function renderMain() {
+  const s = students.find(x => x.id === current);
+  if (!s) { $("#main").innerHTML = '<div class="empty">Add or select a student on the left.</div>'; return; }
+  $("#main").innerHTML = `
+    <div class="bar"><h2>${esc(s.name)}</h2><span class="progress" id="prog"></span></div>
+    <form class="add" id="iForm">
+      <div class="row">
+        <select id="iType">
+          <option value="pron">🔊 Mispronounced word</option>
+          <option value="new">🆕 New / unfamiliar word</option>
+          <option value="gram">✏️ Grammar mistake</option>
+        </select>
+        <input id="iText" placeholder="Word, or what the student said wrong (e.g. “He go to school yesterday”)" autocomplete="off" required>
+        <button id="iBtn">Add + Auto-translate</button>
+      </div>
+    </form>
+    <div class="filters" id="filters"></div>
+    <div id="list" style="margin-top:12px"></div>`;
+  $("#iForm").onsubmit = addItem;
+  $("#filters").onclick = e => { const c = e.target.closest("[data-f]"); if (c) { filter = c.dataset.f; renderList(); } };
+  renderList();
+}
+
+function renderList() {
+  if (!$("#list")) return;
+  const open = items.filter(i => !i.done).length;
+  $("#prog").textContent = items.length ? `${items.length - open}/${items.length} done` : "";
+  $("#filters").innerHTML = [["all","All"],["pron","Mispronounced"],["new","New words"],["gram","Grammar"],["todo","Not done"]]
+    .map(([k, l]) => `<button type="button" class="chip ${filter === k ? "on" : ""}" data-f="${k}">${l}</button>`).join("");
+  const shown = items.filter(i => filter === "all" || (filter === "todo" ? !i.done : i.type === filter)).sort(sortItems);
+  $("#list").innerHTML = shown.map(card).join("") || '<div class="empty">Nothing here yet.</div>';
+}
+
+function card(i) {
+  const d = i.data || {}; let body = "";
+  if (i.status === "pending") body = '<div class="ex">⏳ Generating translation…</div>';
+  else if (i.status === "error") body = `<div class="err">Couldn’t generate: ${esc(i.error || "error")}</div><button data-retry="${i.id}">Retry</button>`;
+  else if (i.type === "gram") body = `
+      <div class="wrong">${esc(i.text)}</div>
+      <div class="right">✓ ${esc(d.corrected)} <button class="ghost" onclick="editCorrection('${i.id}')" title="Edit correction">✏️</button></div>
+      <div>${esc(d.explanation)}</div>
+      <div class="zh">${esc(d.corrected_zh)}</div>
+      <div class="ex">${esc(d.explanation_zh)}</div>`;
+  else body = `
+      <div class="big">${esc(i.text)}<span class="ipa">${esc(d.ipa || "")}</span>
+        <button class="say" data-say="${esc(i.text)}" title="Listen">🔊</button></div>
+      <div class="zh">${esc(d.zh)}</div>
+      ${(d.meanings || []).map(m => `
+        <div class="mean"><span class="pos">${esc(m.pos)}</span> ${esc(m.zh)} — ${esc(m.definition)}
+          <div class="ex">“${esc(m.example)}” ${esc(m.example_zh)}</div></div>`).join("")}`;
+  return `<div class="item ${i.type} ${i.done ? "done" : ""}">
+      <input type="checkbox" ${i.done ? "checked" : ""} data-chk="${i.id}" title="Mark as okay">
+      <div><div class="badge">${typeLabel[i.type]}</div>${body}</div>
+      <button class="ghost" data-rm="${i.id}" title="Delete">🗑</button></div>`;
+}
+
+$("#main").addEventListener("click", async e => {
+  const t = e.target;
+  if (t.dataset.say) { const u = new SpeechSynthesisUtterance(t.dataset.say); u.lang = "en-US"; u.rate = .85; speechSynthesis.cancel(); speechSynthesis.speak(u); }
+  if (t.dataset.rm && confirm("Delete this item?")) await deleteDoc(doc(db, "students", current, "items", t.dataset.rm));
+  if (t.dataset.retry) generate(t.dataset.retry);
+});
+$("#main").addEventListener("change", async e => {
+  if (e.target.dataset.chk) await updateDoc(doc(db, "students", current, "items", e.target.dataset.chk), { done: e.target.checked });
+});
+
+async function addItem(e) {
+  e.preventDefault();
+  const text = $("#iText").value.trim(), type = $("#iType").value; if (!text) return;
+  $("#iText").value = "";
+  const ref = await addDoc(collection(db, "students", current, "items"), { type, text, done: false, status: "pending", createdAt: Date.now() });
+  generate(ref.id, current, type, text);
+}
+
+// ---------- FREE auto-generation (no API key) ----------
+// Dictionary: Wiktionary + Datamuse (IPA) | Chinese: MyMemory | Grammar: LanguageTool
+async function zh(text) {
+  if (!text) return "";
+  try {
+    const r = await fetch("https://api.mymemory.translated.net/get?langpair=en|zh-CN&q=" + encodeURIComponent(text));
+    const j = await r.json();
+    const t = j?.responseData?.translatedText || "";
+    return /MYMEMORY WARNING|QUERY LENGTH/i.test(t) ? "" : t;
+  } catch { return ""; }
+}
+
+const plain = (h) => new DOMParser().parseFromString(h || "", "text/html").body.textContent.trim();
+
+async function genWord(word) {
+  word = word.trim();
+  const out = { ipa: "", zh: await zh(word), meanings: [] };
+  // IPA (Datamuse)
+  try {
+    const r = await fetch("https://api.datamuse.com/words?sp=" + encodeURIComponent(word.toLowerCase()) + "&md=r&ipa=1&max=1");
+    const tag = ((await r.json())[0]?.tags || []).find(t => t.startsWith("ipa_pron:"));
+    if (tag) out.ipa = "/" + tag.slice(9) + "/";
+  } catch {}
+  // Meanings + examples (Wiktionary)
+  try {
+    let r = await fetch("https://en.wiktionary.org/api/rest_v1/page/definition/" + encodeURIComponent(word));
+    if (!r.ok && word !== word.toLowerCase()) r = await fetch("https://en.wiktionary.org/api/rest_v1/page/definition/" + encodeURIComponent(word.toLowerCase()));
+    if (r.ok) {
+      const en = (await r.json()).en || [];
+      const picks = [];
+      for (const e of en) {
+        const defs = (e.definitions || []).filter(d => plain(d.definition));
+        const d = defs.find(x => x.parsedExamples?.length) || defs[0];
+        if (d && picks.length < 2 && !picks.some(p => p.pos === e.partOfSpeech.toLowerCase()))
+          picks.push({ pos: e.partOfSpeech.toLowerCase(), definition: plain(d.definition), example: plain(d.parsedExamples?.[0]?.example) });
+      }
+      out.meanings = await Promise.all(picks.map(async p => ({ ...p, zh: await zh(p.definition), example_zh: await zh(p.example) })));
+    }
+  } catch {}
+  return out;
+}
+
+async function genGram(sentence) {
+  const r = await fetch("https://api.languagetool.org/v2/check", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ text: sentence, language: "en-US" })
+  });
+  if (!r.ok) throw new Error("Grammar checker unavailable (" + r.status + ")");
+  const { matches } = await r.json();
+  let corrected = sentence;
+  [...matches].filter(m => m.replacements?.length).sort((a, b) => b.offset - a.offset)
+    .forEach(m => { corrected = corrected.slice(0, m.offset) + m.replacements[0].value + corrected.slice(m.offset + m.length); });
+  const explanation = matches.length ? [...new Set(matches.map(m => m.message))].join(" ")
+                                     : "No mistake found by the checker. Tap the pencil to type the correct version yourself.";
+  return { corrected, explanation, corrected_zh: await zh(corrected), explanation_zh: matches.length ? await zh(explanation) : "" };
+}
+
+async function generate(id, sid = current, type, text) {
+  const ref = doc(db, "students", sid, "items", id);
+  if (!type) { const it = items.find(x => x.id === id); type = it.type; text = it.text; await updateDoc(ref, { status: "pending" }); }
+  try {
+    const data = type === "gram" ? await genGram(text) : await genWord(text);
+    await updateDoc(ref, { status: "ready", data, error: "" });
+  } catch (err) { await updateDoc(ref, { status: "error", error: String(err.message || err) }); }
+}
+
+async function editCorrection(id) {
+  const it = items.find(x => x.id === id); if (!it) return;
+  const c = prompt("Correct sentence:", it.data?.corrected || it.text); if (!c) return;
+  await updateDoc(doc(db, "students", current, "items", id), { "data.corrected": c, "data.corrected_zh": await zh(c) });
+}
+window.editCorrection = editCorrection;
+</script>
+</body>
+</html>
